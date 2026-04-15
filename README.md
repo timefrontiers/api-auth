@@ -1,13 +1,27 @@
-# Linktude API Auth (Server)
+# TimeFrontiers API Auth (Server)
 
-Server-side authentication and request validation for Linktude APIs.
+Server-side authentication and request validation for TimeFrontiers APIs.
 
 > ⚠️ **Private Package** — This package is for internal use only.
 
 ## Installation
 
 ```bash
-composer require linktude/api-auth
+composer require timefrontiers/api-auth
+```
+
+## Requirements
+
+- PHP 8.1+
+- `timefrontiers/php-sql-database` ^1.0
+- `timefrontiers/api-auth-client` ^1.0
+
+## Database Setup
+
+Run the schema migration:
+
+```bash
+mysql -u root -p your_database < vendor/timefrontiers/api-auth/database/schema.sql
 ```
 
 ## Quick Start
@@ -15,11 +29,12 @@ composer require linktude/api-auth
 ```php
 <?php
 
-use Linktude\Auth\Authenticator;
-use Linktude\Auth\Exception\AuthException;
+use TimeFrontiers\SQLDatabase;
+use TimeFrontiers\Auth\Authenticator;
+use TimeFrontiers\Auth\Exception\AuthException;
 
-$pdo = new PDO('mysql:host=localhost;dbname=myapp', 'user', 'pass');
-$auth = Authenticator::create($pdo);
+$db = new SQLDatabase('localhost', 'root', 'secret', 'my_database');
+$auth = Authenticator::create($db);
 
 try {
   $app = $auth->authenticate();
@@ -29,14 +44,6 @@ try {
   http_response_code(401);
   echo json_encode($e->toClientArray());
 }
-```
-
-## Database Setup
-
-Run the schema migration:
-
-```bash
-mysql -u root -p your_database < vendor/linktude/api-auth/database/schema.sql
 ```
 
 ## Configuration
@@ -56,7 +63,7 @@ mysql -u root -p your_database < vendor/linktude/api-auth/database/schema.sql
 ### Programmatic
 
 ```php
-use Linktude\Auth\{Authenticator, Config};
+use TimeFrontiers\Auth\{Authenticator, Config};
 
 $config = new Config([
   'default_ttl' => 60,
@@ -64,7 +71,7 @@ $config = new Config([
   'log_requests' => false,
 ]);
 
-$auth = Authenticator::create($pdo, $config);
+$auth = Authenticator::create($db, $config);
 ```
 
 ## Components
@@ -74,15 +81,15 @@ $auth = Authenticator::create($pdo, $config);
 Main entry point that coordinates all validation:
 
 ```php
-$auth = Authenticator::create($pdo);
+$auth = Authenticator::create($db);
 
 // Authenticate current request
 $app = $auth->authenticate();
 
 // Or with explicit parameters
 $app = $auth->authenticate(
-  headers: $requestHeaders,
-  body: $requestBody,
+  headers: $request_headers,
+  body: $request_body,
   method: 'POST',
   path: '/api/v1/users'
 );
@@ -96,96 +103,104 @@ if ($auth->isAuthenticated()) {
 $auth->requireApp(['admin-app', 'internal-service']);
 ```
 
-### Verifier
-
-Low-level signature verification:
-
-```php
-use Linktude\Auth\Verifier;
-
-$verifier = new Verifier($config);
-
-// Extract headers
-$headers = $verifier->extractHeaders();
-
-// Verify timestamp
-$verifier->verifyTimestamp($headers['timestamp']);
-
-// Verify signature
-$verifier->verifySignature(
-  $headers['signature'],
-  $secretKey,
-  $appId,
-  $method,
-  $path,
-  $headers['timestamp'],
-  $headers['nonce'],
-  $headers['body_hash']
-);
-```
-
 ### Repositories
 
 ```php
-use Linktude\Auth\Repository\{AppRepository, DeveloperRepository};
+use TimeFrontiers\Auth\Repository\{AppRepository, DeveloperRepository};
 
-$appRepo = new AppRepository($pdo);
-$devRepo = new DeveloperRepository($pdo);
+$app_repo = new AppRepository($db);
+$dev_repo = new DeveloperRepository($db);
 
 // Find app
-$app = $appRepo->findById($id);
-$app = $appRepo->findByPublicKey($publicKey);
-$app = $appRepo->findByName('my-app');
+$app = $app_repo->findById($id);
+$app = $app_repo->findByPublicKey($public_key);
+$app = $app_repo->findByName('my-app');
 
 // Create app
-$app = $appRepo->create([
-  'developer_id' => $developerId,
+$app = $app_repo->create([
+  'developer_id' => $developer_id,
   'name' => 'my-app',
   'title' => 'My Application',
-  'status' => 'ACTIVE',
+  'status' => 'active',
 ]);
 
 // Rotate secret key
-$newSecret = $appRepo->rotateSecretKey($app->getId());
+$new_secret = $app_repo->rotateSecretKey($app->getId());
+
+// Find developer
+$dev = $dev_repo->findById($id);
+$dev = $dev_repo->findByCode('03184729361045');
+$dev = $dev_repo->findByEmail('dev@example.com');
+
+// Create developer (code auto-generated)
+$dev = $dev_repo->create([
+  'email' => 'dev@example.com',
+  'name' => 'John',
+  'surname' => 'Doe',
+  'status' => 'active',
+]);
+```
+
+### Developer Codes
+
+Developers have a unique public identifier with format:
+
+```
+PREFIX (031) + 8-12 random digits = 11-15 characters
+Example: 03184729361045
+```
+
+```php
+use TimeFrontiers\Auth\Entity\Developer;
+
+// Constants
+Developer::PREFIX;     // '031'
+Developer::ALPHA_CODE; // 'ADV'
+
+// Generate a code
+$code = Developer::generateCode();
+
+// Generate unique code (checks DB)
+$code = $dev_repo->generateUniqueCode();
 ```
 
 ### Nonce Store
 
 ```php
-use Linktude\Auth\Nonce\DatabaseNonceStore;
+use TimeFrontiers\Auth\Nonce\DatabaseNonceStore;
 
-$nonceStore = new DatabaseNonceStore($pdo);
+$nonce_store = new DatabaseNonceStore($db);
 
 // Store nonce (returns false if already used)
-if (!$nonceStore->storeIfNotExists($nonce, $appId, $ttl)) {
+if (!$nonce_store->storeIfNotExists($nonce, $app_id, $ttl)) {
   // Replay attack detected!
 }
 
 // Manual cleanup (normally handled by MySQL events)
-$nonceStore->cleanup();
+$nonce_store->cleanup();
 ```
 
 ### Request Logger
 
 ```php
-use Linktude\Auth\Logging\RequestLogger;
+use TimeFrontiers\Auth\Logging\RequestLogger;
 
-$logger = new RequestLogger($pdo);
+$logger = new RequestLogger($db);
 
 // Log request
-$logger->log($appId, 'POST', '/api/v1/users', $ip, $userAgent, 200, 45);
+$logger->log($app_id, 'POST', '/api/v1/users', $ip, $user_agent, 200, 45);
 
 // Get stats
-$stats = $logger->getStats($appId, '-24 hours');
+$stats = $logger->getStats($app_id, '-24 hours');
 
 // Cleanup old logs
-$logger->cleanup(daysToKeep: 30);
+$logger->cleanup(days_to_keep: 30);
 ```
 
 ## Error Handling
 
 ```php
-use Linktude\Auth\Exception\{
+use TimeFrontiers\Auth\Exception\{
   AuthException,
   MissingHeadersException,
   ExpiredRequestException,
@@ -210,14 +225,14 @@ try {
   // 403 - App not found/inactive
 } catch (RateLimitExceededException $e) {
   // 429 - Too many requests
-  $retryAfter = $e->getRetryAfter();
+  $retry_after = $e->getRetryAfter();
 }
 ```
 
 ## Architecture
 
 ```
-Linktude\Auth\
+TimeFrontiers\Auth\
 ├── Authenticator          # Main coordinator
 ├── Config                 # Configuration
 ├── Verifier               # Signature verification
@@ -253,4 +268,4 @@ Linktude\Auth\
 
 ## License
 
-Proprietary - Linktude
+Proprietary - TimeFrontiers

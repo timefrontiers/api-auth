@@ -1,0 +1,145 @@
+<?php
+
+declare(strict_types=1);
+
+namespace TimeFrontiers\Auth\Entity;
+
+use DateTimeImmutable;
+
+/**
+ * Developer entity representing an API consumer account.
+ */
+class Developer {
+
+  public const PREFIX = '031';
+  public const ALPHA_CODE = 'ADV';
+
+  public const STATUS_PENDING = 'pending';
+  public const STATUS_ACTIVE = 'active';
+  public const STATUS_SUSPENDED = 'suspended';
+  public const STATUS_BANNED = 'banned';
+
+  protected int $id;
+  protected string $code;
+  protected string $status;
+  protected string $email;
+  protected string $name;
+  protected string $surname;
+  protected bool $_is_system;
+  protected DateTimeImmutable $_created;
+  protected DateTimeImmutable $_updated;
+
+  public function __construct(array $data) {
+    $this->id = (int) $data['id'];
+    $this->code = $data['code'];
+    $this->status = $data['status'] ?? self::STATUS_PENDING;
+    $this->email = $data['email'];
+    $this->name = $data['name'];
+    $this->surname = $data['surname'];
+    $this->_is_system = (bool) ($data['_is_system'] ?? false);
+    $this->_created = $data['_created'] instanceof DateTimeImmutable
+      ? $data['_created']
+      : new DateTimeImmutable($data['_created'] ?? 'now');
+    $this->_updated = $data['_updated'] instanceof DateTimeImmutable
+      ? $data['_updated']
+      : new DateTimeImmutable($data['_updated'] ?? 'now');
+  }
+
+  // === Getters ===
+
+  public function getId():int {
+    return $this->id;
+  }
+
+  public function getCode():string {
+    return $this->code;
+  }
+
+  public function getStatus():string {
+    return $this->status;
+  }
+
+  public function getEmail():string {
+    return $this->email;
+  }
+
+  public function getName():string {
+    return $this->name;
+  }
+
+  public function getSurname():string {
+    return $this->surname;
+  }
+
+  public function getFullName():string {
+    return \trim("{$this->name} {$this->surname}");
+  }
+
+  public function isSystem():bool {
+    return $this->_is_system;
+  }
+
+  public function getCreated():DateTimeImmutable {
+    return $this->_created;
+  }
+
+  public function getUpdated():DateTimeImmutable {
+    return $this->_updated;
+  }
+
+  // === Status checks ===
+
+  public function isActive():bool {
+    return $this->status === self::STATUS_ACTIVE;
+  }
+
+  public function isPending():bool {
+    return $this->status === self::STATUS_PENDING;
+  }
+
+  public function isSuspended():bool {
+    return $this->status === self::STATUS_SUSPENDED;
+  }
+
+  public function isBanned():bool {
+    return $this->status === self::STATUS_BANNED;
+  }
+
+  /**
+   * Check if status can be changed.
+   * Banned status is permanent.
+   */
+  public function canChangeStatus():bool {
+    return !$this->isBanned();
+  }
+
+  /**
+   * Generate a new developer code.
+   */
+  public static function generateCode():string {
+    // PREFIX (3) + random digits (8-12)
+    $random_length = \random_int(8, 12);
+    $random_digits = '';
+    for ($i = 0; $i < $random_length; $i++) {
+      $random_digits .= (string) \random_int(0, 9);
+    }
+    return self::PREFIX . $random_digits;
+  }
+
+  /**
+   * Convert to array for serialization.
+   */
+  public function toArray():array {
+    return [
+      'id' => $this->id,
+      'code' => $this->code,
+      'status' => $this->status,
+      'email' => $this->email,
+      'name' => $this->name,
+      'surname' => $this->surname,
+      '_is_system' => $this->_is_system,
+      '_created' => $this->_created->format('Y-m-d H:i:s'),
+      '_updated' => $this->_updated->format('Y-m-d H:i:s'),
+    ];
+  }
+}

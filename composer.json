@@ -7,23 +7,14 @@
   "keywords": ["api", "authentication", "hmac", "server", "validation"],
   "authors": [
     {
-      "name": "Time Frontiers",
-      "email": "dev@timefrontiers.com",
-      "role": "developer",
-      "homepage": "https://dev.timefrontiers.com"
-    },
-    {
-      "name": "Ikechukwu Okalia",
-      "email": "dev@ikechukwuokalia.dev",
-      "role": "developer",
-      "homepage": "https://ikechukwuokalia.dev"
+      "name": "TimeFrontiers",
+      "email": "dev@timefrontiers.com"
     }
   ],
   "require": {
     "php": ">=8.1",
-    "ext-pdo": "*",
-    "ext-mysqli": "*",
     "ext-json": "*",
+    "timefrontiers/php-sql-database": "^1.0",
     "timefrontiers/api-auth-client": "^1.0"
   },
   "require-dev": {
