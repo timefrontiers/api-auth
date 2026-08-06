@@ -3,7 +3,6 @@
   "description": "Server-side API authentication and request validation",
   "type": "library",
   "license": "proprietary",
-  "version": "1.0.0",
   "keywords": ["api", "authentication", "hmac", "server", "validation"],
   "authors": [
     {
