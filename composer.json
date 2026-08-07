@@ -13,7 +13,7 @@
   "require": {
     "php": ">=8.4",
     "ext-json": "*",
-    "timefrontiers/php-sql-database": "^2.0",
+    "timefrontiers/php-sql-database": "^1.1",
     "timefrontiers/api-auth-client": "^1.0"
   },
   "require-dev": {
