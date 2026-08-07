@@ -4,10 +4,10 @@
 -- ============================================
 
 -- Developers table (users who own apps)
--- PREFIX: 031 | ALPHA_CODE: ADV
+-- PREFIX: 341 | ALPHA_CODE: DEV
 CREATE TABLE IF NOT EXISTS `developers` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `code` CHAR(16) NOT NULL COMMENT 'Public identifier: 031 + 8-12 random digits',
+  `code` VARCHAR(15) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'Public identifier: 341 + 8-12 random digits',
   `status` ENUM('pending', 'active', 'suspended', 'banned') NOT NULL DEFAULT 'pending',
   `email` VARCHAR(255) NOT NULL,
   `name` CHAR(64) NOT NULL,
@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS `developers` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_developers_code` (`code`),
   UNIQUE KEY `uk_developers_email` (`email`),
-  KEY `idx_developers_status` (`status`)
+  KEY `idx_developers_status` (`status`),
+  CONSTRAINT `chk_developers_public_code` CHECK (`code` REGEXP '^341[0-9]{8,12}$')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Applications table

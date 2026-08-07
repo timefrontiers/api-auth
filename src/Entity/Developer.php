@@ -11,8 +11,8 @@ use DateTimeImmutable;
  */
 class Developer {
 
-  public const PREFIX = '031';
-  public const ALPHA_CODE = 'ADV';
+  public const PREFIX = '341';
+  public const ALPHA_CODE = 'DEV';
 
   public const STATUS_PENDING = 'pending';
   public const STATUS_ACTIVE = 'active';
@@ -31,16 +31,20 @@ class Developer {
 
   public function __construct(array $data) {
     $this->id = (int) $data['id'];
-    $this->code = $data['code'];
+    $code = (string) ($data['code'] ?? '');
+    if (!\preg_match('/^341[0-9]{8,12}$/D', $code)) {
+      throw new \InvalidArgumentException('Invalid developer public code.');
+    }
+    $this->code = $code;
     $this->status = $data['status'] ?? self::STATUS_PENDING;
     $this->email = $data['email'];
     $this->name = $data['name'];
     $this->surname = $data['surname'];
     $this->_is_system = (bool) ($data['_is_system'] ?? false);
-    $this->_created = $data['_created'] instanceof DateTimeImmutable
+    $this->_created = ($data['_created'] ?? null) instanceof DateTimeImmutable
       ? $data['_created']
       : new DateTimeImmutable($data['_created'] ?? 'now');
-    $this->_updated = $data['_updated'] instanceof DateTimeImmutable
+    $this->_updated = ($data['_updated'] ?? null) instanceof DateTimeImmutable
       ? $data['_updated']
       : new DateTimeImmutable($data['_updated'] ?? 'now');
   }
@@ -131,7 +135,6 @@ class Developer {
    */
   public function toArray():array {
     return [
-      'id' => $this->id,
       'code' => $this->code,
       'status' => $this->status,
       'email' => $this->email,

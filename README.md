@@ -129,7 +129,7 @@ $new_secret = $app_repo->rotateSecretKey($app->getId());
 
 // Find developer
 $dev = $dev_repo->findById($id);
-$dev = $dev_repo->findByCode('03184729361045');
+$dev = $dev_repo->findByCode('34184729361045');
 $dev = $dev_repo->findByEmail('dev@example.com');
 
 // Create developer (code auto-generated)
@@ -146,16 +146,16 @@ $dev = $dev_repo->create([
 Developers have a unique public identifier with format:
 
 ```
-PREFIX (031) + 8-12 random digits = 11-15 characters
-Example: 03184729361045
+PREFIX (341) + 8-12 random digits = 11-15 characters
+Example: 34184729361045
 ```
 
 ```php
 use TimeFrontiers\Auth\Entity\Developer;
 
 // Constants
-Developer::PREFIX;     // '031'
-Developer::ALPHA_CODE; // 'ADV'
+Developer::PREFIX;     // '341'
+Developer::ALPHA_CODE; // 'DEV'
 
 // Generate a code
 $code = Developer::generateCode();
