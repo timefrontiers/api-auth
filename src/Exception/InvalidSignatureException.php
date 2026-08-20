@@ -8,6 +8,7 @@ class InvalidSignatureException extends AuthException {
 
   public const CODE = 'INVALID_SIGNATURE';
 
+  /** @param array<string, mixed> $context */
   public function __construct(
     string $message = 'Signature verification failed',
     array $context = []

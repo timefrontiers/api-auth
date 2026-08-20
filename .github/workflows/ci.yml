@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  php:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: api_auth_test
+          MYSQL_DATABASE: api_auth_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -papi_auth_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      API_AUTH_TEST_HOST: 127.0.0.1
+      API_AUTH_TEST_PORT: 3306
+      API_AUTH_TEST_DATABASE: api_auth_test
+      API_AUTH_TEST_USER: root
+      API_AUTH_TEST_PASSWORD: api_auth_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: json, mysqli, pdo_mysql, sodium
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      - run: composer validate --strict
+      - run: composer audit --locked
+      - run: composer check
+      - name: Verify the 1.0 migration twice on MySQL 8.4
+        run: |
+          mysql -h127.0.0.1 -uroot -papi_auth_test -e 'CREATE DATABASE api_auth_migration'
+          mysql -h127.0.0.1 -uroot -papi_auth_test api_auth_migration < database/1.0/schema.sql
+          mysql -h127.0.0.1 -uroot -papi_auth_test api_auth_migration -e "
+            INSERT INTO developers (id,code,status,email,name,surname,_is_system)
+              VALUES (1,'03112345678','active','migration@example.test','Migration','Tester',0);
+            INSERT INTO apps (id,developer_id,name,title,public_key,secret_key,status,rate_limit,request_ttl)
+              VALUES (1,1,'migration-app','Migration App','pk_migration','legacy-secret-value','active',100,30);
+            INSERT INTO request_logs (app_id,method,path,response_code)
+              VALUES (1,'GET','/reset?token=must-disappear',401);"
+          mysql -h127.0.0.1 -uroot -papi_auth_test api_auth_migration < database/migrations/1.1.0.sql
+          mysql -h127.0.0.1 -uroot -papi_auth_test api_auth_migration < database/migrations/1.1.0.sql
+          test "$(mysql -N -h127.0.0.1 -uroot -papi_auth_test api_auth_migration -e "SELECT route FROM request_logs LIMIT 1")" = '/[REDACTED]'

@@ -8,6 +8,7 @@ class InvalidAppException extends AuthException {
 
   public const CODE = 'INVALID_APP';
 
+  /** @param array<string, mixed> $context */
   public function __construct(
     string $message = 'Application not found or inactive',
     array $context = []

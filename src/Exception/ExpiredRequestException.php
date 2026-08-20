@@ -8,6 +8,7 @@ class ExpiredRequestException extends AuthException {
 
   public const CODE = 'REQUEST_EXPIRED';
 
+  /** @param array<string, mixed> $context */
   public function __construct(
     string $message = 'Request timestamp expired',
     array $context = []

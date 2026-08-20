@@ -12,6 +12,8 @@ namespace TimeFrontiers\Auth\Nonce;
  */
 interface NonceStoreInterface {
 
+  public function consume(string $nonce, int $app_id, int $ttl):NonceStoreResult;
+
   /**
    * Check if a nonce has been used and mark it as used atomically.
    *

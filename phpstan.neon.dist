@@ -1,0 +1,8 @@
+parameters:
+  level: 8
+  paths:
+    - src
+  stubFiles:
+    - stubs/SQLDatabase.stub
+  treatPhpDocTypesAsCertain: false
+  tmpDir: .phpstan-cache

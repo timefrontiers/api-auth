@@ -8,6 +8,7 @@ class ReplayAttackException extends AuthException {
 
   public const CODE = 'REPLAY_DETECTED';
 
+  /** @param array<string, mixed> $context */
   public function __construct(
     string $message = 'Duplicate nonce detected',
     array $context = []

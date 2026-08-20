@@ -5,122 +5,152 @@ declare(strict_types=1);
 namespace TimeFrontiers\Auth;
 
 use TimeFrontiers\Auth\Client\Signer;
+use TimeFrontiers\Auth\Clock\{ClockInterface, SystemClock};
 use TimeFrontiers\Auth\Exception\{
   ExpiredRequestException,
+  InvalidRequestException,
   InvalidSignatureException,
   MissingHeadersException
 };
 
-/**
- * Server-side request signature verifier.
- *
- * Validates incoming requests by:
- * 1. Checking all required headers are present
- * 2. Verifying the timestamp is within acceptable bounds
- * 3. Recomputing the signature and comparing (constant-time)
- * 4. Validating the body hash if present
- */
+/** Strict server verifier for the shared API Auth Client 1.1 protocol. */
 final class Verifier {
 
   private const REQUIRED_HEADERS = [
-    'X-App-Id',
-    'X-Timestamp',
-    'X-Nonce',
-    'X-Signature',
+    'x-app-id' => 'X-App-Id',
+    'x-timestamp' => 'X-Timestamp',
+    'x-nonce' => 'X-Nonce',
+    'x-signature' => 'X-Signature',
   ];
 
   private Config $_config;
+  private ClockInterface $_clock;
 
-  public function __construct(?Config $config = null) {
+  public function __construct(?Config $config = null, ?ClockInterface $clock = null) {
     $this->_config = $config ?? new Config();
+    $this->_clock = $clock ?? new SystemClock();
   }
 
   /**
-   * Extract and validate authentication headers from the request.
-   *
-   * @param array|null $headers Headers array, or null to read from request
-   * @return array Validated header values
-   * @throws MissingHeadersException
+   * @param array<string, mixed>|null $headers
+   * @return array{app_id: string, public_key: ?string, timestamp: int, nonce: string, signature: string, body_hash: string}
    */
-  public function extractHeaders(?array $headers = null):array {
-    $headers = $headers ?? $this->_getRequestHeaders();
-
-    // Normalize header keys (case-insensitive)
+  public function extractHeaders(#[\SensitiveParameter] ?array $headers = null):array {
+    $headers ??= self::headersFromGlobals();
     $normalized = [];
+    $total_bytes = 0;
+
     foreach ($headers as $key => $value) {
-      $normalized[$this->_normalizeHeaderKey($key)] = $value;
+      if (!\is_string($key)) {
+        throw new InvalidRequestException('Header names must be strings.');
+      }
+      $name = \strtolower(\trim($key));
+      if (!\in_array($name, [
+        'x-app-id', 'x-public-key', 'x-timestamp', 'x-nonce', 'x-body-hash', 'x-signature'
+      ], true)) {
+        continue;
+      }
+      if (\array_key_exists($name, $normalized)) {
+        throw new InvalidRequestException('Duplicate authentication header.');
+      }
+      if (!\is_string($value) && !\is_int($value)) {
+        throw new InvalidRequestException('Authentication headers must have one scalar value.');
+      }
+      $text = (string) $value;
+      if (\str_contains($text, "\r") || \str_contains($text, "\n")) {
+        throw new InvalidRequestException('Authentication header contains an invalid value.');
+      }
+      $total_bytes += \strlen($name) + \strlen($text);
+      if ($total_bytes > $this->_config->getMaxAuthHeaderBytes()) {
+        throw new InvalidRequestException('Authentication headers are too large.');
+      }
+      $normalized[$name] = $text;
     }
 
-    // Check for missing required headers
     $missing = [];
-    foreach (self::REQUIRED_HEADERS as $required) {
-      $key = $this->_normalizeHeaderKey($required);
-      if (!isset($normalized[$key]) || $normalized[$key] === '') {
-        $missing[] = $required;
+    foreach (self::REQUIRED_HEADERS as $name => $display) {
+      if (!isset($normalized[$name]) || $normalized[$name] === '') {
+        $missing[] = $display;
       }
     }
-
-    if (!empty($missing)) {
+    if ($missing !== []) {
       throw new MissingHeadersException($missing);
     }
 
+    $app_id = $normalized['x-app-id'] ?? throw new MissingHeadersException(['X-App-Id']);
+    $timestamp = $normalized['x-timestamp'] ?? throw new MissingHeadersException(['X-Timestamp']);
+    $nonce = $normalized['x-nonce'] ?? throw new MissingHeadersException(['X-Nonce']);
+    $signature = $normalized['x-signature'] ?? throw new MissingHeadersException(['X-Signature']);
+    $body_hash = $normalized['x-body-hash'] ?? '';
+    $public_key = $normalized['x-public-key'] ?? null;
+
+    if (!\preg_match('/\A[1-9][0-9]{0,18}\z/D', $app_id) || (int) $app_id <= 0 || (string) (int) $app_id !== $app_id) {
+      throw new InvalidRequestException('Application ID must be a canonical positive decimal integer.');
+    }
+    if (!\preg_match('/\A[1-9][0-9]{0,18}\z/D', $timestamp) || (int) $timestamp <= 0 || (string) (int) $timestamp !== $timestamp) {
+      throw new InvalidRequestException('Timestamp must be a canonical positive Unix timestamp.');
+    }
+    if (!\preg_match('/\A[a-f0-9]{32}\z/D', $nonce)) {
+      throw new InvalidRequestException('Nonce must be exactly 32 lowercase hexadecimal characters.');
+    }
+    if (!\preg_match('/\A[a-f0-9]{64}\z/D', $signature)) {
+      throw new InvalidRequestException('Signature must be lowercase SHA-256 hexadecimal.');
+    }
+    if ($body_hash !== '' && !\preg_match('/\A[a-f0-9]{64}\z/D', $body_hash)) {
+      throw new InvalidRequestException('Body hash must be lowercase SHA-256 hexadecimal.');
+    }
+    if ($public_key !== null && ($public_key === '' || \strlen($public_key) > 128 || !\preg_match('/\A[\x21-\x7E]+\z/D', $public_key))) {
+      throw new InvalidRequestException('Public key selector is invalid.');
+    }
+
     return [
-      'app_id' => $normalized['x-app-id'],
-      'timestamp' => (int) $normalized['x-timestamp'],
-      'nonce' => $normalized['x-nonce'],
-      'signature' => $normalized['x-signature'],
-      'body_hash' => $normalized['x-body-hash'] ?? '',
+      'app_id' => $app_id,
+      'public_key' => $public_key,
+      'timestamp' => (int) $timestamp,
+      'nonce' => $nonce,
+      'signature' => $signature,
+      'body_hash' => $body_hash,
     ];
   }
 
-  /**
-   * Verify the request timestamp is within acceptable bounds.
-   *
-   * @param int $timestamp Request timestamp
-   * @param int|null $ttl Time-to-live in seconds (null = use config default)
-   * @throws ExpiredRequestException
-   */
   public function verifyTimestamp(int $timestamp, ?int $ttl = null):void {
-    $ttl = $ttl ?? $this->_config->getDefaultTtl();
-    $ttl = \min($ttl, $this->_config->getMaxTtl());
-
-    $now = \time();
-    $age = $now - $timestamp;
-    $skew = $this->_config->getClockSkewTolerance();
-
-    // Request from the future (beyond clock skew tolerance)
-    if ($timestamp > $now + $skew) {
-      throw new ExpiredRequestException(
-        'Request timestamp is in the future',
-        ['timestamp' => $timestamp, 'server_time' => $now]
-      );
+    $ttl ??= $this->_config->getDefaultTtl();
+    if ($ttl < 1 || $ttl > $this->_config->getMaxTtl()) {
+      throw new InvalidRequestException('Application request TTL is invalid.');
     }
 
-    // Request too old
-    if ($age > $ttl) {
-      throw new ExpiredRequestException(
-        "Request expired ({$age}s old, max {$ttl}s)",
-        ['timestamp' => $timestamp, 'age' => $age, 'ttl' => $ttl]
-      );
+    $now = $this->_clock->now();
+    $skew = $this->_config->getClockSkewTolerance();
+    if ($timestamp > $now + $skew || $now - $timestamp > $ttl) {
+      throw new ExpiredRequestException();
     }
   }
 
-  /**
-   * Verify the request signature.
-   *
-   * @throws InvalidSignatureException
-   */
+  public function validateRequestTarget(string $method, string $request_target):void {
+    if (\strlen($request_target) > $this->_config->getMaxRequestTargetBytes()) {
+      throw new InvalidRequestException('Request target is too large.');
+    }
+    try {
+      Signer::normalizeMethod($method);
+      Signer::validateRequestTarget($request_target);
+    } catch (\InvalidArgumentException) {
+      throw new InvalidRequestException('HTTP method or request target is invalid.');
+    }
+  }
+
   public function verifySignature(
-    string $expected_signature,
-    string $secret_key,
+    #[\SensitiveParameter] string $expected_signature,
+    #[\SensitiveParameter] string $secret_key,
     string $app_id,
     string $method,
     string $path,
     int $timestamp,
-    string $nonce,
+    #[\SensitiveParameter] string $nonce,
     string $body_hash = ''
   ):void {
-    $canonical = Signer::buildCanonicalString(
+    $this->verifyAnySignature(
+      $expected_signature,
+      [$secret_key],
       $app_id,
       $method,
       $path,
@@ -128,92 +158,75 @@ final class Verifier {
       $nonce,
       $body_hash
     );
+  }
 
-    $computed = \hash_hmac('sha256', $canonical, $secret_key);
-
-    // Constant-time comparison to prevent timing attacks
-    if (!\hash_equals($computed, $expected_signature)) {
-      throw new InvalidSignatureException(
-        'Signature mismatch',
-        ['app_id' => $app_id, 'method' => $method, 'path' => $path]
-      );
+  /** @param non-empty-list<string> $secret_keys */
+  public function verifyAnySignature(
+    #[\SensitiveParameter] string $expected_signature,
+    #[\SensitiveParameter] array $secret_keys,
+    string $app_id,
+    string $method,
+    string $path,
+    int $timestamp,
+    #[\SensitiveParameter] string $nonce,
+    string $body_hash = ''
+  ):void {
+    $valid = false;
+    foreach ($secret_keys as $secret_key) {
+      try {
+        $matches = Signer::verifySignature(
+          $expected_signature,
+          $secret_key,
+          $app_id,
+          $method,
+          $path,
+          $timestamp,
+          $nonce,
+          $body_hash
+        );
+      } catch (\InvalidArgumentException) {
+        throw new InvalidRequestException('Canonical request fields are invalid.');
+      }
+      $valid = $matches || $valid;
+    }
+    if (!$valid) {
+      throw new InvalidSignatureException();
     }
   }
 
-  /**
-   * Verify the body hash matches the actual body.
-   *
-   * @throws InvalidSignatureException
-   */
-  public function verifyBodyHash(string $expected_hash, string $body):void {
-    if (empty($expected_hash) && empty($body)) {
-      return; // Both empty is valid
+  public function verifyBodyHash(
+    #[\SensitiveParameter] string $expected_hash,
+    #[\SensitiveParameter] string $body
+  ):void {
+    if ($body === '') {
+      if ($expected_hash !== '') {
+        throw new InvalidSignatureException();
+      }
+      return;
     }
-
-    if (empty($expected_hash) && !empty($body)) {
-      throw new InvalidSignatureException(
-        'Body hash required for non-empty body',
-        ['body_length' => \strlen($body)]
-      );
-    }
-
-    $computed = \hash('sha256', $body);
-
-    if (!\hash_equals($computed, $expected_hash)) {
-      throw new InvalidSignatureException(
-        'Body hash mismatch - body may have been tampered with',
-        ['expected_prefix' => \substr($expected_hash, 0, 8) . '...']
-      );
+    if ($expected_hash === '' || !\hash_equals(\hash('sha256', $body), $expected_hash)) {
+      throw new InvalidSignatureException();
     }
   }
 
-  /**
-   * Verify nonce meets minimum length requirement.
-   *
-   * @throws InvalidSignatureException
-   */
-  public function verifyNonceFormat(string $nonce):void {
-    $min_length = $this->_config->getMinNonceLength();
-
-    if (\strlen($nonce) < $min_length) {
-      throw new InvalidSignatureException(
-        "Nonce too short (min {$min_length} characters)",
-        ['nonce_length' => \strlen($nonce)]
-      );
-    }
-
-    // Nonce should be alphanumeric
-    if (!\ctype_alnum($nonce)) {
-      throw new InvalidSignatureException(
-        'Nonce must be alphanumeric',
-        []
-      );
+  public function verifyNonceFormat(#[\SensitiveParameter] string $nonce):void {
+    if (!\preg_match('/\A[a-f0-9]{32}\z/D', $nonce)) {
+      throw new InvalidRequestException('Nonce format is invalid.');
     }
   }
 
-  /**
-   * Get request headers from the current request.
-   */
-  private function _getRequestHeaders():array {
+  /** @return array<string, mixed> */
+  private static function headersFromGlobals():array {
     if (\function_exists('getallheaders')) {
-      return \getallheaders() ?: [];
+      $headers = \getallheaders();
+      return $headers;
     }
-
-    // Fallback for environments without getallheaders
     $headers = [];
     foreach ($_SERVER as $key => $value) {
-      if (\str_starts_with($key, 'HTTP_')) {
-        $header = \str_replace('_', '-', \substr($key, 5));
-        $headers[$header] = $value;
+      if (\is_string($key) && \str_starts_with($key, 'HTTP_')) {
+        $headers[\str_replace('_', '-', \substr($key, 5))] = $value;
       }
     }
     return $headers;
-  }
-
-  /**
-   * Normalize header key for case-insensitive comparison.
-   */
-  private function _normalizeHeaderKey(string $key):string {
-    return \strtolower(\trim($key));
   }
 }

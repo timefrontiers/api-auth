@@ -10,6 +10,7 @@ class RateLimitExceededException extends AuthException {
 
   private int $_retry_after;
 
+  /** @param array<string, mixed> $context */
   public function __construct(int $retry_after = 60, array $context = []) {
     $this->_retry_after = $retry_after;
     parent::__construct(

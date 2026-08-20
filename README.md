@@ -1,271 +1,193 @@
 # TimeFrontiers API Auth (Server)
 
-Server-side authentication and request validation for TimeFrontiers APIs.
+Server-side verification, replay protection, rate limiting, and sanitized audit
+logging for the TimeFrontiers HMAC protocol.
 
-> ⚠️ **Private Package** — This package is for internal use only.
-
-## Installation
-
-```bash
-composer require timefrontiers/api-auth
-```
+> Private package — for TimeFrontiers applications only.
 
 ## Requirements
 
-- PHP 8.1+
-- `timefrontiers/php-sql-database` ^1.0
-- `timefrontiers/api-auth-client` ^1.0
+- PHP 8.5 or later with JSON and sodium;
+- `timefrontiers/api-auth-client:^1.1`;
+- `timefrontiers/php-sql-database:^1.1`; and
+- MySQL 8.0.29+ or MariaDB 10.6+ for the database stores.
 
-## Database Setup
+Install the fresh schema from `database/schema.sql`. Existing 1.0 hosts must
+follow `UPGRADING.md` and apply `database/migrations/1.1.0.sql` before deploying
+the PHP code.
 
-Run the schema migration:
+## Protocol contract
 
-```bash
-mysql -u root -p your_database < vendor/timefrontiers/api-auth/database/schema.sql
+API Auth 1.1 consumes the published client package's protocol implementation
+and fixtures. It retains the six canonical lines from 1.0:
+
+```text
+app ID
+uppercase HTTP method
+exact origin-form request-target
+Unix timestamp
+32-character lowercase hexadecimal nonce
+body hash (or an empty final line)
 ```
 
-## Quick Start
+The request-target is the exact path and query bytes received by PHP. Query
+ordering, escaping, and repeated keys are significant. Proxies must preserve
+those bytes. Absolute URLs, fragments, control characters, spaces, and targets
+longer than the configured bound are rejected.
 
-```php
-<?php
+An empty body has an empty canonical body-hash line and sends no
+`X-Body-Hash`. Every non-empty body requires its lowercase SHA-256 hash. This
+includes the one-byte body `"0"`.
 
-use TimeFrontiers\SQLDatabase;
-use TimeFrontiers\Auth\Authenticator;
-use TimeFrontiers\Auth\Exception\AuthException;
+`X-Public-Key` is an optional app-ID/selector cross-check. It is not canonical,
+so correctly signed 1.0 requests without it remain accepted during migration.
 
-$db = new SQLDatabase('localhost', 'root', 'secret', 'my_database');
-$auth = Authenticator::create($db);
-
-try {
-  $app = $auth->authenticate();
-  // Success! $app is the authenticated application
-  echo "Request from: " . $app->getName();
-} catch (AuthException $e) {
-  http_response_code(401);
-  echo json_encode($e->toClientArray());
-}
-```
+Framework-supplied `RequestContext` objects and contexts resolved from globals
+have the same body, header, method, target, HTTPS, and network bounds. Supplying
+a context directly never bypasses request-size enforcement.
 
 ## Configuration
 
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `AUTH_DEFAULT_TTL` | `30` | Request validity (seconds) |
-| `AUTH_MAX_TTL` | `300` | Maximum TTL cap |
-| `AUTH_MIN_NONCE_LENGTH` | `16` | Minimum nonce length |
-| `AUTH_CLOCK_SKEW_TOLERANCE` | `30` | Clock skew tolerance (seconds) |
-| `AUTH_ENFORCE_HTTPS` | `true` | Require HTTPS |
-| `AUTH_DEV_MODE` | `false` | Development mode |
-| `AUTH_LOG_REQUESTS` | `true` | Enable request logging |
-
-### Programmatic
-
 ```php
-use TimeFrontiers\Auth\{Authenticator, Config};
+use TimeFrontiers\Auth\Config;
 
 $config = new Config([
-  'default_ttl' => 60,
-  'dev_mode' => true,
-  'log_requests' => false,
+  'default_ttl' => 30,
+  'max_ttl' => 300,
+  'clock_skew_tolerance' => 30,
+  'enforce_https' => true,
+  'trusted_proxies' => ['10.20.0.0/16', '2001:db8:1234::/48'],
+  'rate_window_seconds' => 3600,
+  'max_rate_limit' => 1_000_000,
+  'log_retention_days' => 30,
+  'secret_overlap_seconds' => 300,
 ]);
-
-$auth = Authenticator::create($db, $config);
 ```
 
-## Components
+The equivalent environment names are prefixed with `AUTH_`; trusted proxies
+are a JSON list in `AUTH_TRUSTED_PROXIES`. Boolean strings are parsed
+case-insensitively. Development mode or disabled HTTPS also requires the
+explicit `AUTH_ALLOW_INSECURE_DEVELOPMENT=true` acknowledgement.
 
-### Authenticator
+`allowed_ips_bypass` was removed. It never bypasses authentication in 1.1.
 
-Main entry point that coordinates all validation:
+### Trusted proxies
+
+Forwarded IP and protocol headers are honored only when `REMOTE_ADDR` is in a
+configured IPv4/IPv6 CIDR. `X-Forwarded-For` is validated in full and walked
+right-to-left until the first untrusted hop. Direct requests cannot spoof
+`CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`, or
+`X-Forwarded-Proto` to satisfy an app allowlist or HTTPS policy.
+
+## Secret encryption and rotation
+
+HMAC verification needs recoverable key material. New and rotated secrets are
+encrypted with sodium secretbox under an application-managed 32-byte keyring:
 
 ```php
-$auth = Authenticator::create($db);
+use TimeFrontiers\Auth\Authenticator;
+use TimeFrontiers\Auth\Secret\SodiumSecretCipher;
 
-// Authenticate current request
+// Load raw keys from a secret manager; never commit or log them.
+$cipher = new SodiumSecretCipher('auth-kek-2026-08', [
+  'auth-kek-2026-08' => $raw32ByteKey,
+  'auth-kek-2026-05' => $previousRaw32ByteKey,
+]);
+
+$auth = Authenticator::create($database, $config, $cipher);
 $app = $auth->authenticate();
-
-// Or with explicit parameters
-$app = $auth->authenticate(
-  headers: $request_headers,
-  body: $request_body,
-  method: 'POST',
-  path: '/api/v1/users'
-);
-
-// Check authentication status
-if ($auth->isAuthenticated()) {
-  $app = $auth->getApp();
-}
-
-// Require specific apps
-$auth->requireApp(['admin-app', 'internal-service']);
 ```
 
-### Repositories
+Key IDs identify encryption keys and are not secret. Keep retired encryption
+keys available until no database row references them. A secret rotation moves
+the current HMAC secret into a bounded previous slot and returns only the newly
+created secret. The old secret is never returned. Legacy plaintext 1.0 rows
+remain readable only for migration; the first encrypted rotation moves that
+plaintext into the bounded previous slot. Clear expired overlap material with
+the cleanup job in `UPGRADING.md`.
 
-```php
-use TimeFrontiers\Auth\Repository\{AppRepository, DeveloperRepository};
+Normal `App` projections never select, hydrate, serialize, or debug secret
+columns. The cipher, resolver, authentication record, application repository,
+authenticator, encrypted-secret value, and request context reject serialization
+and expose only redacted debug information. This prevents recursive object dumps
+from exposing master keys, HMAC secrets, signatures, request bodies, or targets.
+Use `AppRepository::createWithCredentials()` for package-generated credentials
+and reveal its one-time secret exactly once. The compatibility `create()`
+method requires a caller-supplied secret so it cannot silently discard a newly
+generated credential.
 
-$app_repo = new AppRepository($db);
-$dev_repo = new DeveloperRepository($db);
+## Replay and rate semantics
 
-// Find app
-$app = $app_repo->findById($id);
-$app = $app_repo->findByPublicKey($public_key);
-$app = $app_repo->findByName('my-app');
+Nonce consumption is an atomic plain insert into a per-app unique key.
+Confirmed duplicate-key error 1062 means replay; every other database failure
+is `AUTH_UNAVAILABLE`, not replay.
 
-// Create app
-$app = $app_repo->create([
-  'developer_id' => $developer_id,
-  'name' => 'my-app',
-  'title' => 'My Application',
-  'status' => 'active',
-]);
+Rate limiting is an atomic fixed window. It runs only after app status, IP,
+body, timestamp, and HMAC verification. The database result includes remaining
+and reset metadata internally. A limiter outage fails closed. The default
+window is one hour and each app's positive `rate_limit` is bounded by
+configuration.
 
-// Rotate secret key
-$new_secret = $app_repo->rotateSecretKey($app->getId());
+## Audit logging
 
-// Find developer
-$dev = $dev_repo->findById($id);
-$dev = $dev_repo->findByCode('34184729361045');
-$dev = $dev_repo->findByEmail('dev@example.com');
+The default logger stores `/[REDACTED]` for every non-root route and records no
+query keys. A host may inject a route sanitizer that returns reviewed templates
+such as `/users/{id}` and an explicit allowlist of non-sensitive query keys.
+Bare query components, malformed encodings, duplicates, sensitive key names,
+and every key outside that allowlist are discarded. Query values, bodies,
+signatures, nonces, HMAC secrets, encryption keys, SQL, driver messages, and
+trusted-network configuration are never stored.
 
-// Create developer (code auto-generated)
-$dev = $dev_repo->create([
-  'email' => 'dev@example.com',
-  'name' => 'John',
-  'surname' => 'Doe',
-  'status' => 'active',
-]);
+Failed attempts may have a null app ID and carry a bounded safe reason code.
+Failures during request-context construction use a minimal context containing
+no headers, body, target, query, or user agent. Logging writes remain best
+effort and cannot turn successful authentication into failure.
+`RequestLogger::getStats()` instead throws the stable `RepositoryException`
+operation `request_log_stats` when its read fails; it never presents a database
+outage as empty statistics.
+
+## Developer public-code compatibility
+
+New developer codes use the registered `341` prefix. Immutable `031` codes
+created by published 1.0 releases remain valid for lookup and hydration after
+migration, but the repository refuses to create a new `031` identity. Do not
+rewrite existing public codes during the 1.1 deployment.
+
+## Stable client errors
+
+`AuthException::toClientArray()` exposes only a stable code and safe message.
+Typical HTTP mappings are:
+
+| Code | HTTP |
+| --- | ---: |
+| `MISSING_HEADERS`, `INVALID_REQUEST`, `HTTPS_REQUIRED` | 400 |
+| `INVALID_SIGNATURE`, `REQUEST_EXPIRED`, `REPLAY_DETECTED` | 401 |
+| `INVALID_APP` | 403 |
+| `RATE_LIMIT_EXCEEDED` | 429 |
+| `AUTH_UNAVAILABLE` | 503 |
+
+Host applications translate these into their `ResponseStatus`, `HasErrors`,
+`InstanceError`, and redacted `ErrorLog` conventions. Do not return exception
+context or previous exceptions to callers.
+
+## Reusable authenticator
+
+An `Authenticator` may be reused by a long-running worker. Each call clears its
+authenticated app and rate metadata before doing any work. A later failed call
+therefore cannot expose a previous request's app.
+
+## Verification
+
+```bash
+composer check
+composer validate --strict
+composer audit --locked
 ```
 
-### Developer Codes
+Database tests use `API_AUTH_TEST_HOST`, `API_AUTH_TEST_PORT`,
+`API_AUTH_TEST_DATABASE`, `API_AUTH_TEST_USER`, and
+`API_AUTH_TEST_PASSWORD`. Run them against a disposable schema:
 
-Developers have a unique public identifier with format:
-
+```bash
+composer test-integration
 ```
-PREFIX (341) + 8-12 random digits = 11-15 characters
-Example: 34184729361045
-```
-
-```php
-use TimeFrontiers\Auth\Entity\Developer;
-
-// Constants
-Developer::PREFIX;     // '341'
-Developer::ALPHA_CODE; // 'DEV'
-
-// Generate a code
-$code = Developer::generateCode();
-
-// Generate unique code (checks DB)
-$code = $dev_repo->generateUniqueCode();
-```
-
-### Nonce Store
-
-```php
-use TimeFrontiers\Auth\Nonce\DatabaseNonceStore;
-
-$nonce_store = new DatabaseNonceStore($db);
-
-// Store nonce (returns false if already used)
-if (!$nonce_store->storeIfNotExists($nonce, $app_id, $ttl)) {
-  // Replay attack detected!
-}
-
-// Manual cleanup (normally handled by MySQL events)
-$nonce_store->cleanup();
-```
-
-### Request Logger
-
-```php
-use TimeFrontiers\Auth\Logging\RequestLogger;
-
-$logger = new RequestLogger($db);
-
-// Log request
-$logger->log($app_id, 'POST', '/api/v1/users', $ip, $user_agent, 200, 45);
-
-// Get stats
-$stats = $logger->getStats($app_id, '-24 hours');
-
-// Cleanup old logs
-$logger->cleanup(days_to_keep: 30);
-```
-
-## Error Handling
-
-```php
-use TimeFrontiers\Auth\Exception\{
-  AuthException,
-  MissingHeadersException,
-  ExpiredRequestException,
-  ReplayAttackException,
-  InvalidSignatureException,
-  InvalidAppException,
-  RateLimitExceededException
-};
-
-try {
-  $app = $auth->authenticate();
-} catch (MissingHeadersException $e) {
-  // 400 - Missing required headers
-  $missing = $e->getMissingHeaders();
-} catch (ExpiredRequestException $e) {
-  // 401 - Request too old
-} catch (ReplayAttackException $e) {
-  // 401 - Duplicate nonce
-} catch (InvalidSignatureException $e) {
-  // 401 - Signature mismatch
-} catch (InvalidAppException $e) {
-  // 403 - App not found/inactive
-} catch (RateLimitExceededException $e) {
-  // 429 - Too many requests
-  $retry_after = $e->getRetryAfter();
-}
-```
-
-## Architecture
-
-```
-TimeFrontiers\Auth\
-├── Authenticator          # Main coordinator
-├── Config                 # Configuration
-├── Verifier               # Signature verification
-├── Entity\
-│   ├── App                # Application entity
-│   └── Developer          # Developer entity
-├── Repository\
-│   ├── AppRepository      # App data access
-│   └── DeveloperRepository
-├── Nonce\
-│   ├── NonceStoreInterface
-│   └── DatabaseNonceStore # MySQL implementation
-├── Logging\
-│   └── RequestLogger      # Audit logging
-└── Exception\
-    ├── AuthException      # Base exception
-    ├── InvalidSignatureException
-    ├── ExpiredRequestException
-    ├── ReplayAttackException
-    ├── InvalidAppException
-    ├── MissingHeadersException
-    └── RateLimitExceededException
-```
-
-## Security Features
-
-- **Replay Protection** — Nonce-based deduplication
-- **Timing Attack Prevention** — Constant-time signature comparison
-- **Request Body Integrity** — SHA-256 body hashing
-- **IP Whitelisting** — Per-app IP restrictions
-- **Configurable TTL** — Request expiry windows
-- **Audit Logging** — Full request trail
-
-## License
-
-Proprietary - TimeFrontiers

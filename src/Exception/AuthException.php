@@ -16,8 +16,10 @@ class AuthException extends \Exception {
   public const CODE_UNKNOWN = 'AUTH_ERROR';
 
   protected string $_error_code;
+  /** @var array<string, mixed> */
   protected array $_context = [];
 
+  /** @param array<string, mixed> $context */
   public function __construct(
     string $message = '',
     string $error_code = self::CODE_UNKNOWN,
@@ -39,6 +41,7 @@ class AuthException extends \Exception {
   /**
    * Additional context for logging (never expose to clients).
    */
+  /** @return array<string, mixed> */
   public function getContext():array {
     return $this->_context;
   }
@@ -46,6 +49,7 @@ class AuthException extends \Exception {
   /**
    * Returns a client-safe error array.
    */
+  /** @return array{error: true, code: string, message: string} */
   public function toClientArray():array {
     return [
       'error' => true,
