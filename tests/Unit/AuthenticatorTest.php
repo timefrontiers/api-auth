@@ -46,6 +46,30 @@ final class AuthenticatorTest extends TestCase {
     self::assertSame(['AUTHENTICATED', 'INVALID_SIGNATURE'], \array_column($logger->events, 1));
   }
 
+  public function testPublicSelectorAuthenticatesWithoutExposingDatabaseId():void {
+    [$authenticator, $context, $_logger, $repository] = $this->system();
+    $headers = $context->headers;
+    unset($headers['X-App-Id']);
+    $headers['X-App-Selector'] = '1234';
+    $headers['X-Signature'] = Signer::sign(
+      'test-secret',
+      '1234',
+      'GET',
+      '/v1/ping?q=one',
+      1700000000,
+      '00112233445566778899aabbccddeeff'
+    );
+
+    $selected = new RequestContext(
+      $headers, '', 'GET', '/v1/ping?q=one', 'https', '192.0.2.8', '192.0.2.8', null
+    );
+
+    self::assertSame(1, $authenticator->authenticate(context: $selected)->getId());
+    self::assertSame(1, $repository->calls);
+    self::assertSame('name', $repository->lookupType);
+    self::assertSame('1234', $repository->lookupValue);
+  }
+
   public function testHttpsIsEnforcedBeforeCredentialLookup():void {
     [$authenticator, $context, $logger, $repository] = $this->system();
     $insecure = new RequestContext(
@@ -68,13 +92,24 @@ final class AuthenticatorTest extends TestCase {
   }
 
   public function testLegacyRequestWithoutOptionalPublicKeyStillAuthenticates():void {
-    [$authenticator, $context] = $this->system();
+    [$authenticator, $context, $_logger, $repository] = $this->system();
     $headers = $context->headers;
     unset($headers['X-Public-Key']);
+    $headers['X-App-Id'] = '1234';
+    $headers['X-Signature'] = Signer::sign(
+      'test-secret',
+      '1234',
+      'GET',
+      '/v1/ping?q=one',
+      1700000000,
+      '00112233445566778899aabbccddeeff'
+    );
     $legacy = new RequestContext(
       $headers, '', 'GET', '/v1/ping?q=one', 'https', '192.0.2.8', '192.0.2.8', null
     );
     self::assertSame(1, $authenticator->authenticate(context: $legacy)->getId());
+    self::assertSame('id', $repository->lookupType);
+    self::assertSame(1234, $repository->lookupValue);
   }
 
   public function testOptionalPublicKeyMismatchFailsBeforeRateAndNonce():void {

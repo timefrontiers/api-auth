@@ -4,9 +4,17 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  php:
+  verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dependencies: [highest, lowest]
+
     services:
       mysql:
         image: mysql:8.4
@@ -28,15 +36,32 @@ jobs:
       API_AUTH_TEST_PASSWORD: api_auth_test
     steps:
       - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+
+      - name: Set up PHP 8.5
+        uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5'
           extensions: json, mysqli, pdo_mysql, sodium
           coverage: none
-      - run: composer install --no-interaction --prefer-dist
-      - run: composer validate --strict
-      - run: composer audit --locked
-      - run: composer check
+
+      - name: Validate Composer metadata
+        run: composer validate --strict --no-check-publish
+
+      - name: Install current dependencies
+        if: matrix.dependencies == 'highest'
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Install lowest dependencies
+        if: matrix.dependencies == 'lowest'
+        run: composer update --no-interaction --prefer-dist --prefer-lowest
+
+      - name: Run quality gates
+        run: composer check
+
+      - name: Audit dependencies
+        if: matrix.dependencies == 'highest'
+        run: composer audit --locked
+
       - name: Verify the 1.0 migration twice on MySQL 8.4
         run: |
           mysql -h127.0.0.1 -uroot -papi_auth_test -e 'CREATE DATABASE api_auth_migration'

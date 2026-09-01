@@ -55,6 +55,16 @@ class AppRepository {
   /** Secret-bearing lookup used only by Authenticator. */
   public function findAuthenticationRecordById(int $id):?AuthenticationRecord {
     self::positiveId($id);
+    return $this->findAuthenticationRecord('a.id = ?', [$id]);
+  }
+
+  /** Secret-bearing lookup by stable public application name. */
+  public function findAuthenticationRecordByName(string $name):?AuthenticationRecord {
+    return $this->findAuthenticationRecord('a.name = ?', [self::name($name)]);
+  }
+
+  /** @param list<mixed> $params */
+  private function findAuthenticationRecord(string $predicate, array $params):?AuthenticationRecord {
     $row = $this->_db->fetchOne(
       "SELECT {$this->projection()},
         a.secret_key AS legacy_secret_key,
@@ -69,8 +79,8 @@ class AppRepository {
         a.secret_version
        FROM {$this->_apps_table} a
        LEFT JOIN {$this->_developers_table} d ON a.developer_id = d.id
-       WHERE a.id = ? LIMIT 1",
-      [$id]
+       WHERE {$predicate} LIMIT 1",
+      $params
     );
     $row = DatabaseGuard::requireRowOrNull($this->_db, $row, 'app_auth_lookup');
     if ($row === null) {

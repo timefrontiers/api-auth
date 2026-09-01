@@ -7,7 +7,8 @@ namespace TimeFrontiers\Auth\Tests\Integration;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use TimeFrontiers\SQLDatabase;
-use TimeFrontiers\Auth\Config;
+use TimeFrontiers\Auth\{Authenticator, Config, Verifier};
+use TimeFrontiers\Auth\Client\Signer;
 use TimeFrontiers\Auth\Logging\RequestLogger;
 use TimeFrontiers\Auth\Nonce\{DatabaseNonceStore, NonceStoreResult};
 use TimeFrontiers\Auth\RateLimit\DatabaseRateLimiter;
@@ -29,7 +30,7 @@ final class DatabaseIntegrationTest extends TestCase {
     $repository = new AppRepository($database, secret_cipher: $cipher, config: $config, clock: $clock);
     $created = $repository->createWithCredentials([
       'developer_id' => 1,
-      'name' => "integration-{$driver}",
+      'name' => '1234',
       'title' => 'Integration App',
       'status' => 'active',
       'rate_limit' => 2,
@@ -43,7 +44,62 @@ final class DatabaseIntegrationTest extends TestCase {
 
     $record = $repository->findAuthenticationRecordById($app->getId());
     self::assertNotNull($record);
+    self::assertSame($app->getId(), $repository->findAuthenticationRecordByName($app->getName())?->getApp()->getId());
     self::assertSame([$secret], (new DatabaseSecretResolver($cipher, $clock))->resolve($record));
+
+    $selectorNonce = 'ffeeddccbbaa99887766554433221100';
+    $selectorPath = '/v1/selector-check';
+    $selectorHeaders = [
+      'X-App-Selector' => $app->getName(),
+      'X-Public-Key' => $app->getPublicKey(),
+      'X-Timestamp' => (string) $clock->now(),
+      'X-Nonce' => $selectorNonce,
+      'X-Signature' => Signer::sign(
+        $secret,
+        $app->getName(),
+        'GET',
+        $selectorPath,
+        $clock->now(),
+        $selectorNonce
+      ),
+    ];
+    $selectorAuthenticator = new Authenticator(
+      $config,
+      new Verifier($config, $clock),
+      new DatabaseNonceStore($database, clock: $clock),
+      $repository,
+      rate_limiter: new DatabaseRateLimiter($database, 3600, clock: $clock),
+      secret_resolver: new DatabaseSecretResolver($cipher, $clock),
+      clock: $clock
+    );
+    self::assertSame($app->getId(), $selectorAuthenticator->authenticate(context: new RequestContext(
+      $selectorHeaders, '', 'GET', $selectorPath, 'https', '192.0.2.8', '192.0.2.8', null
+    ))->getId());
+    self::assertNotFalse($database->execute('DELETE FROM auth_nonces WHERE app_id = ?', [$app->getId()]));
+    self::assertNotFalse($database->execute('DELETE FROM auth_rate_limits WHERE app_id = ?', [$app->getId()]));
+
+    $legacyNonce = '0123456789abcdef0123456789abcdef';
+    $legacyPath = '/v1/legacy-id-check';
+    $legacyHeaders = [
+      'X-App-Id' => (string) $app->getId(),
+      'X-Public-Key' => $app->getPublicKey(),
+      'X-Timestamp' => (string) $clock->now(),
+      'X-Nonce' => $legacyNonce,
+      'X-Signature' => Signer::sign(
+        $secret,
+        (string) $app->getId(),
+        'GET',
+        $legacyPath,
+        $clock->now(),
+        $legacyNonce
+      ),
+    ];
+    self::assertSame($app->getId(), $selectorAuthenticator->authenticate(context: new RequestContext(
+      $legacyHeaders, '', 'GET', $legacyPath, 'https', '192.0.2.8', '192.0.2.8', null
+    ))->getId());
+    self::assertNotFalse($database->execute('DELETE FROM auth_nonces WHERE app_id = ?', [$app->getId()]));
+    self::assertNotFalse($database->execute('DELETE FROM auth_rate_limits WHERE app_id = ?', [$app->getId()]));
+
     $rotated = $repository->rotateSecretKey($app->getId());
     self::assertIsString($rotated);
     $rotated_record = $repository->findAuthenticationRecordById($app->getId());

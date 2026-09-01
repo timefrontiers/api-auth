@@ -8,7 +8,7 @@ logging for the TimeFrontiers HMAC protocol.
 ## Requirements
 
 - PHP 8.5 or later with JSON and sodium;
-- `timefrontiers/api-auth-client:^1.1`;
+- `timefrontiers/api-auth-client:^1.1` (1.1.1+ for public selectors);
 - `timefrontiers/php-sql-database:^1.1`; and
 - MySQL 8.0.29+ or MariaDB 10.6+ for the database stores.
 
@@ -22,7 +22,7 @@ API Auth 1.1 consumes the published client package's protocol implementation
 and fixtures. It retains the six canonical lines from 1.0:
 
 ```text
-app ID
+public credential selector (or legacy numeric app ID)
 uppercase HTTP method
 exact origin-form request-target
 Unix timestamp
@@ -39,8 +39,15 @@ An empty body has an empty canonical body-hash line and sends no
 `X-Body-Hash`. Every non-empty body requires its lowercase SHA-256 hash. This
 includes the one-byte body `"0"`.
 
-`X-Public-Key` is an optional app-ID/selector cross-check. It is not canonical,
-so correctly signed 1.0 requests without it remain accepted during migration.
+Current clients send the explicit stable public app selector in
+`X-App-Selector`, even when the app name is numeric. The server
+resolves that unique name and keeps the resulting numeric persistence ID
+internal. Canonical positive numeric `X-App-Id` remains accepted only for the
+documented migration window. A request must send exactly one of these headers,
+and that value is the first canonical HMAC line.
+
+`X-Public-Key` is an optional key cross-check. It is not canonical, so correctly
+signed legacy requests without it remain accepted during migration.
 
 Framework-supplied `RequestContext` objects and contexts resolved from globals
 have the same body, header, method, target, HTTPS, and network bounds. Supplying

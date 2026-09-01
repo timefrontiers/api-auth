@@ -105,13 +105,14 @@ final class Authenticator {
       }
       $this->_verifier->validateRequestTarget($context->method, $context->requestTarget);
       $auth = $this->_verifier->extractHeaders($context->headers);
-      $app_id = (int) $auth['app_id'];
-
-      $record = $this->_app_repository->findAuthenticationRecordById($app_id);
+      $record = $auth['legacy_app_id'] === null
+        ? $this->_app_repository->findAuthenticationRecordByName($auth['credential_selector'])
+        : $this->_app_repository->findAuthenticationRecordById($auth['legacy_app_id']);
       if ($record === null) {
         throw new InvalidAppException();
       }
       $app = $record->getApp();
+      $app_id = $app->getId();
       if ($auth['public_key'] !== null && !\hash_equals($app->getPublicKey(), $auth['public_key'])) {
         throw new InvalidAppException();
       }
@@ -140,7 +141,7 @@ final class Authenticator {
       $this->_verifier->verifyAnySignature(
         $auth['signature'],
         $secrets,
-        $auth['app_id'],
+        $auth['credential_selector'],
         $context->method,
         $context->requestTarget,
         $auth['timestamp'],

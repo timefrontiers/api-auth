@@ -1,6 +1,23 @@
 # Changelog
 
-## 1.1.0 - Unreleased
+## 1.1.1 - 2026-09-01
+
+### Security
+
+- Accept a stable public application name, including a numeric name, in
+  `X-App-Selector` and resolve the secret-bearing authentication record by that
+  unique name before using the internal numeric ID for nonce, rate-limit, and
+  audit persistence.
+- Keep canonical positive numeric `X-App-Id` requests as an explicit migration
+  path while rejecting requests that send both selector headers.
+
+### Changed
+
+- Pair with API Auth Client 1.1.1 so explicitly typed public credentials sign
+  and send the same selector that the server resolves; legacy 1.1 clients
+  remain supported during migration.
+
+## 1.1.0 - 2026-08-20
 
 ### Security
 

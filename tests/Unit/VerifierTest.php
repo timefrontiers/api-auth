@@ -21,7 +21,8 @@ final class VerifierTest extends TestCase {
     $headers = $this->headers();
     $headers['X-Public-Key'] = 'pk_selector';
     $result = $this->verifier->extractHeaders($headers);
-    self::assertSame('1', $result['app_id']);
+    self::assertSame('1', $result['credential_selector']);
+    self::assertSame(1, $result['legacy_app_id']);
     self::assertSame('pk_selector', $result['public_key']);
     self::assertSame(1700000000, $result['timestamp']);
   }
@@ -38,6 +39,7 @@ final class VerifierTest extends TestCase {
     return [
       [[...$base, 'X-App-Id' => '01']],
       [[...$base, 'X-App-Id' => '9999999999999999999']],
+      [[...$base, 'X-App-Selector' => 'analytics.app']],
       [[...$base, 'X-Timestamp' => '1e3']],
       [[...$base, 'X-Nonce' => 'ABCDEF']],
       [[...$base, 'X-Signature' => ['bad']]],
@@ -45,6 +47,28 @@ final class VerifierTest extends TestCase {
       [[...$base, 'X-Signature' => \str_repeat('a', 4097)]],
       [[...$base, 'x-app-id' => '1']],
     ];
+  }
+
+  public function testPublicCredentialSelectorIsCanonicalAndNonNumeric():void {
+    $headers = $this->headers();
+    unset($headers['X-App-Id']);
+    $headers['X-App-Selector'] = 'analytics.app';
+
+    $result = $this->verifier->extractHeaders($headers);
+
+    self::assertSame('analytics.app', $result['credential_selector']);
+    self::assertNull($result['legacy_app_id']);
+  }
+
+  public function testNumericPublicSelectorRemainsASelector():void {
+    $headers = $this->headers();
+    unset($headers['X-App-Id']);
+    $headers['X-App-Selector'] = '1234';
+
+    $result = $this->verifier->extractHeaders($headers);
+
+    self::assertSame('1234', $result['credential_selector']);
+    self::assertNull($result['legacy_app_id']);
   }
 
   public function testZeroBodyRequiresAndVerifiesHash():void {

@@ -17,7 +17,6 @@ use TimeFrontiers\Auth\Exception\{
 final class Verifier {
 
   private const REQUIRED_HEADERS = [
-    'x-app-id' => 'X-App-Id',
     'x-timestamp' => 'X-Timestamp',
     'x-nonce' => 'X-Nonce',
     'x-signature' => 'X-Signature',
@@ -33,7 +32,7 @@ final class Verifier {
 
   /**
    * @param array<string, mixed>|null $headers
-   * @return array{app_id: string, public_key: ?string, timestamp: int, nonce: string, signature: string, body_hash: string}
+   * @return array{credential_selector: string, legacy_app_id: ?int, public_key: ?string, timestamp: int, nonce: string, signature: string, body_hash: string}
    */
   public function extractHeaders(#[\SensitiveParameter] ?array $headers = null):array {
     $headers ??= self::headersFromGlobals();
@@ -46,7 +45,7 @@ final class Verifier {
       }
       $name = \strtolower(\trim($key));
       if (!\in_array($name, [
-        'x-app-id', 'x-public-key', 'x-timestamp', 'x-nonce', 'x-body-hash', 'x-signature'
+        'x-app-id', 'x-app-selector', 'x-public-key', 'x-timestamp', 'x-nonce', 'x-body-hash', 'x-signature'
       ], true)) {
         continue;
       }
@@ -77,15 +76,33 @@ final class Verifier {
       throw new MissingHeadersException($missing);
     }
 
-    $app_id = $normalized['x-app-id'] ?? throw new MissingHeadersException(['X-App-Id']);
+    $legacy_app_id = $normalized['x-app-id'] ?? null;
+    $public_selector = $normalized['x-app-selector'] ?? null;
+    if ($legacy_app_id === null && $public_selector === null) {
+      throw new MissingHeadersException(['X-App-Selector']);
+    }
+    if ($legacy_app_id !== null && $public_selector !== null) {
+      throw new InvalidRequestException('Exactly one application credential selector is required.');
+    }
+    $credential_selector = $public_selector ?? $legacy_app_id;
+    if (!\is_string($credential_selector)) {
+      throw new InvalidRequestException('Application credential selector is invalid.');
+    }
     $timestamp = $normalized['x-timestamp'] ?? throw new MissingHeadersException(['X-Timestamp']);
     $nonce = $normalized['x-nonce'] ?? throw new MissingHeadersException(['X-Nonce']);
     $signature = $normalized['x-signature'] ?? throw new MissingHeadersException(['X-Signature']);
     $body_hash = $normalized['x-body-hash'] ?? '';
     $public_key = $normalized['x-public-key'] ?? null;
 
-    if (!\preg_match('/\A[1-9][0-9]{0,18}\z/D', $app_id) || (int) $app_id <= 0 || (string) (int) $app_id !== $app_id) {
-      throw new InvalidRequestException('Application ID must be a canonical positive decimal integer.');
+    if ($legacy_app_id !== null && (
+      !\preg_match('/\A[1-9][0-9]{0,18}\z/D', $legacy_app_id)
+      || (int) $legacy_app_id <= 0
+      || (string) (int) $legacy_app_id !== $legacy_app_id
+    )) {
+      throw new InvalidRequestException('Legacy application ID must be a canonical positive decimal integer.');
+    }
+    if ($public_selector !== null && !\preg_match('/\A[a-z0-9][a-z0-9._-]{0,127}\z/D', $public_selector)) {
+      throw new InvalidRequestException('Application credential selector is invalid.');
     }
     if (!\preg_match('/\A[1-9][0-9]{0,18}\z/D', $timestamp) || (int) $timestamp <= 0 || (string) (int) $timestamp !== $timestamp) {
       throw new InvalidRequestException('Timestamp must be a canonical positive Unix timestamp.');
@@ -104,7 +121,8 @@ final class Verifier {
     }
 
     return [
-      'app_id' => $app_id,
+      'credential_selector' => $credential_selector,
+      'legacy_app_id' => $legacy_app_id === null ? null : (int) $legacy_app_id,
       'public_key' => $public_key,
       'timestamp' => (int) $timestamp,
       'nonce' => $nonce,

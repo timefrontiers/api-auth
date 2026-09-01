@@ -1,8 +1,18 @@
 # Upgrading API Auth from 1.0.x to 1.1.0
 
+## 1.1.1 public-selector compatibility patch
+
+Release and deploy API Auth Client 1.1.1 first, then require
+`timefrontiers/api-auth:^1.1.1`. New credentials use the immutable unique app
+name in `X-App-Selector`; never distribute `apps.id`. Existing canonical
+positive `X-App-Id` requests remain valid during the migration window. A
+numeric app name still uses `X-App-Selector`; clients must select the protocol
+explicitly instead of inferring it from the value. Remove
+that legacy path only after every client has moved to the public selector.
+
 This is a coordinated protocol and database deployment. Upgrade and publish
-`timefrontiers/api-auth-client:^1.1` first. Do not deploy the 1.1 server code
-against the 1.0 schema.
+`timefrontiers/api-auth-client:^1.1` first. Use 1.1.1+ for public selectors. Do
+not deploy the 1.1 server code against the 1.0 schema.
 
 ## 1. Preflight and backup
 
